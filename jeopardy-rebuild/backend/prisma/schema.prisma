@@ -1,0 +1,195 @@
+// Jeopardy Game Database Schema
+// Using PostgreSQL with Prisma ORM
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+model User {
+  id                   Int          @id @default(autoincrement())
+  email                String       @unique
+  passwordHash         String
+  displayName          String
+  avatarUrl            String?
+  isAdmin              Boolean      @default(false)
+  canPublishPublic     Boolean      @default(false)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  // Relations
+  games                Game[]
+  friendshipsInitiated Friendship[] @relation("FriendshipRequester")
+  friendshipsReceived  Friendship[] @relation("FriendshipAddressee")
+  gameShares           GameShare[]
+  players              Player[]
+
+  @@index([email])
+}
+
+// ============================================
+// GAME DEFINITION
+// ============================================
+
+model Game {
+  id          Int      @id @default(autoincrement())
+  title       String
+  description String?
+  ownerId     Int
+  isPublic    Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  owner      User          @relation(fields: [ownerId], references: [id])
+  categories Category[]
+  sessions   GameSession[]
+  shares     GameShare[]
+
+  @@index([ownerId])
+  @@index([isPublic, isActive])
+}
+
+model Category {
+  id           Int      @id @default(autoincrement())
+  gameId       Int
+  name         String
+  displayOrder Int
+
+  // Relations
+  game      Game       @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  questions Question[]
+
+  @@index([gameId])
+}
+
+model Question {
+  id            Int     @id @default(autoincrement())
+  categoryId    Int
+  clueText      String
+  answer        String
+  pointValue    Int
+  isDailyDouble Boolean @default(false)
+
+  // Relations
+  category       Category        @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  answerAttempts AnswerAttempt[]
+
+  @@index([categoryId])
+}
+
+// ============================================
+// GAME SESSION & GAMEPLAY
+// ============================================
+
+enum SessionStatus {
+  SETUP
+  ACTIVE
+  COMPLETED
+}
+
+model GameSession {
+  id        Int           @id @default(autoincrement())
+  gameId    Int
+  status    SessionStatus @default(SETUP)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  // Relations
+  game           Game            @relation(fields: [gameId], references: [id])
+  players        Player[]
+  answerAttempts AnswerAttempt[]
+
+  @@index([gameId])
+  @@index([status])
+}
+
+model Player {
+  id        Int      @id @default(autoincrement())
+  sessionId Int
+  userId    Int?
+  name      String
+  color     String
+  score     Int      @default(0)
+  createdAt DateTime @default(now())
+
+  // Relations
+  session        GameSession     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user           User?           @relation(fields: [userId], references: [id])
+  answerAttempts AnswerAttempt[]
+
+  @@index([sessionId])
+  @@index([userId])
+}
+
+model AnswerAttempt {
+  id            Int      @id @default(autoincrement())
+  sessionId     Int
+  playerId      Int
+  questionId    Int
+  isCorrect     Boolean
+  pointsAwarded Int
+  createdAt     DateTime @default(now())
+
+  // Relations
+  session  GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  player   Player      @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  question Question    @relation(fields: [questionId], references: [id])
+
+  @@index([sessionId])
+  @@index([playerId])
+  @@index([questionId])
+}
+
+// ============================================
+// SOCIAL FEATURES
+// ============================================
+
+enum FriendshipStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+model Friendship {
+  id          Int              @id @default(autoincrement())
+  requesterId Int
+  addresseeId Int
+  status      FriendshipStatus @default(PENDING)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  // Relations
+  requester User @relation("FriendshipRequester", fields: [requesterId], references: [id])
+  addressee User @relation("FriendshipAddressee", fields: [addresseeId], references: [id])
+
+  @@unique([requesterId, addresseeId])
+  @@index([requesterId])
+  @@index([addresseeId])
+  @@index([status])
+}
+
+model GameShare {
+  id        Int      @id @default(autoincrement())
+  gameId    Int
+  userId    Int
+  canEdit   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  // Relations
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([gameId, userId])
+  @@index([gameId])
+  @@index([userId])
+}

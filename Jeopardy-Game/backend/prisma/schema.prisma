@@ -1,0 +1,218 @@
+// Prisma Schema for Jeopardy Game
+// This file defines all database models and relationships
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// GAME CONTENT MODELS
+// ============================================
+
+model Game {
+  id          Int       @id @default(autoincrement())
+  ownerId     Int
+  title       String
+  description String?
+  isActive    Boolean   @default(true)
+  isPublic    Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  owner       User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  categories  Category[]
+  sessions    GameSession[]
+  shares      GameShare[]
+
+  @@map("games")
+}
+
+model Category {
+  id           Int       @id @default(autoincrement())
+  gameId       Int
+  name         String
+  displayOrder Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Relations
+  game      Game       @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  questions Question[]
+
+  @@map("categories")
+}
+
+model Question {
+  id            Int       @id @default(autoincrement())
+  categoryId    Int
+  clueText      String
+  answer        String
+  pointValue    Int
+  isDailyDouble Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  category        Category        @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  answerAttempts  AnswerAttempt[]
+  sessionQuestions SessionQuestion[]
+
+  @@map("questions")
+}
+
+// ============================================
+// GAME SESSION MODELS
+// ============================================
+
+model GameSession {
+  id        Int           @id @default(autoincrement())
+  gameId    Int
+  status    String        @default("WAITING")
+  startedAt DateTime      @default(now())
+  endedAt   DateTime?
+
+  // Relations
+  game    Game    @relation(fields: [gameId], references: [id])
+  players Player[]
+  rounds  Round[]
+  sessionQuestions SessionQuestion[]
+
+  @@map("game_sessions")
+}
+
+model Player {
+  id           Int       @id @default(autoincrement())
+  sessionId    Int
+  name         String
+  score        Int       @default(0)
+  displayOrder Int       @default(0)
+  isActive     Boolean   @default(true)
+  color        String?
+  createdAt    DateTime  @default(now())
+
+  // Relations
+  session        GameSession     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  answerAttempts AnswerAttempt[]
+
+  @@map("players")
+}
+
+model Round {
+  id         Int       @id @default(autoincrement())
+  sessionId  Int
+  roundType  String
+  isComplete Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+
+  // Relations
+  session GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("rounds")
+}
+
+model AnswerAttempt {
+  id            Int       @id @default(autoincrement())
+  playerId      Int
+  questionId    Int
+  response      String?
+  isCorrect     Boolean
+  pointsAwarded Int
+  attemptedAt   DateTime  @default(now())
+
+  // Relations
+  player   Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@map("answer_attempts")
+}
+
+// ============================================
+// USER AND SHARING MODELS
+// ============================================
+
+model User {
+  id                Int       @id @default(autoincrement())
+  username          String    @unique
+  avatarUrl         String?
+  canPublishPublic  Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+
+  // Relations
+  ownedGames        Game[]
+  shares            GameShare[]
+  sentRequests      FriendRequest[] @relation("FriendRequestsSent")
+  receivedRequests  FriendRequest[] @relation("FriendRequestsReceived")
+  friendships       Friendship[] @relation("Friendships")
+  friendsOf         Friendship[] @relation("FriendOf")
+
+  @@map("users")
+}
+
+model GameShare {
+  id        Int      @id @default(autoincrement())
+  gameId    Int
+  userId    Int
+  canEdit   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  // Relations
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([gameId, userId])
+  @@map("game_shares")
+}
+
+model FriendRequest {
+  id         Int                 @id @default(autoincrement())
+  senderId   Int
+  receiverId Int
+  status     String              @default("PENDING")
+  createdAt  DateTime            @default(now())
+  updatedAt  DateTime            @updatedAt
+
+  // Relations
+  sender   User @relation("FriendRequestsSent", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User @relation("FriendRequestsReceived", fields: [receiverId], references: [id], onDelete: Cascade)
+
+  @@unique([senderId, receiverId])
+  @@map("friend_requests")
+}
+
+model Friendship {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  friendId  Int
+  createdAt DateTime @default(now())
+
+  // Relations
+  user   User @relation("Friendships", fields: [userId], references: [id], onDelete: Cascade)
+  friend User @relation("FriendOf", fields: [friendId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, friendId])
+  @@map("friendships")
+}
+
+// ============================================
+// SESSION QUESTION STATE
+// ============================================
+
+model SessionQuestion {
+  id         Int                  @id @default(autoincrement())
+  sessionId  Int
+  questionId Int
+  status     String
+  createdAt  DateTime             @default(now())
+
+  session  GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  question Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, questionId])
+  @@map("session_questions")
+}
