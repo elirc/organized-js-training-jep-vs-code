@@ -126,7 +126,7 @@ JEOPARDY GAME ARCHITECTURE
 └─────────────────────────────────────────────┘
                     ↕ SQL
 ┌─────────────────────────────────────────────┐
-│           DATABASE (PostgreSQL)             │
+│             DATABASE (SQLite)               │
 │  ─────────────────────────────────────────  │
 │  Games, Categories, Questions,              │
 │  Sessions, Players, AnswerAttempts          │
@@ -220,7 +220,7 @@ After reading each phase, test yourself:
 ### Frontend Deep Dive
 1. Start with main entry point (`frontend/src/main.jsx`)
 2. Study App component and routing (`App.jsx`)
-3. Study Context providers (`AuthContext.jsx`, `GameContext.jsx`)
+3. Study Context providers (`UserContext.jsx`, `GameContext.jsx`; `AuthContext.jsx` is an unused leftover)
 4. Study API layer (`api/` directory)
 5. Study pages (start with `GameBoardPage.jsx`)
 6. Study reusable components (`components/` directory)
@@ -303,6 +303,12 @@ FRONTEND
 ## 🎉 You're Ready!
 
 Start with **LEARNING_GUIDE.md** to get the big picture, then dive into the detailed teaching notes.
+
+> **Read with the code open (note added 2026-10-06).** The teaching notes were written against an earlier
+> version of the backend. `TEACHING_NOTES_routes-controllers-services.md` walks through a `getAllGames`
+> controller and service that no longer exist, and `TEACHING_NOTES_database.js.md` describes PostgreSQL.
+> Both files now open with a short "what changed" section that maps the lesson to the current code.
+> `LEARNING_GUIDE.md` section 8 holds the verified, exercise-driven material.
 
 Remember: **Learning to code is a marathon, not a sprint.** Take your time, be patient with yourself, and focus on understanding, not just completing.
 

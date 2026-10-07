@@ -1,5 +1,43 @@
 # 📚 Teaching Notes: Routes → Controllers → Services
 
+> **What changed since these notes were written (verified against the code on 2026-10-06).**
+> The three-layer pattern taught here is still exactly how the backend is organised, but the code
+> walked through below is an earlier, single-user version of `gameRoutes.js`, `gameController.js`,
+> and `gameService.js`. Read the explanations for the concepts; read the real files for the facts.
+> The differences that matter:
+>
+> | These notes show | The current code does |
+> |------------------|-----------------------|
+> | `router.get('/', gameController.getAllGames)` | `router.get('/', requireUser, gameController.getMyGames)` (`backend/src/routes/gameRoutes.js:14`) |
+> | Routes with only `validate(...)` before the controller | `requireUser` / `optionalUser` run first on every game route (`gameRoutes.js:14-44`, 11 routes) |
+> | `gameService.createGame(gameData)` | `gameService.createGame(req.user.id, gameData)` (`gameController.js:77`): the owner comes from the `X-User-Id` header, never from the body |
+> | `gameService.getAllGames()` returns every active game | `getUserGames(userId)` filters `{ isActive: true, ownerId: userId }` (`gameService.js:23-33`) |
+> | Services only read and write | Services also enforce permissions: `buildGamePermissions` (`gameService.js:9-21`), `assertCanEditGame` (`:286`), `assertIsOwner` (`:308`), each throwing an `Error` with `statusCode = 403` that `errorHandler.js` turns into the response |
+> | DATABASE (PostgreSQL) | SQLite (`backend/prisma/schema.prisma:8-11`) |
+>
+> The real controller is a good one to memorise because it shows the whole contract in eight lines
+> (`backend/src/controllers/gameController.js:12-19`):
+>
+> ```javascript
+> const getMyGames = async (req, res, next) => {
+>     try {
+>         const games = await gameService.getUserGames(req.user.id);
+>         res.json({ success: true, data: games });
+>     } catch (error) {
+>         next(error);
+>     }
+> };
+> ```
+>
+> `req.user` was attached by `requireUser` (`middleware/requireUser.js:26`); the service never sees
+> `req`; errors flow to the central handler through `next(error)`.
+>
+> **Exercise (no install needed).** Goal: list every game route and the middleware in front of it.
+> **Check:** `grep -n "router\." backend/src/routes/gameRoutes.js` prints 11 lines; 10 of them carry
+> `requireUser` or `optionalUser`, and the only one with neither is `GET /public` (line 20). Then explain
+> why `GET /:id` uses `optionalUser` rather than `requireUser` (answer: `gameService.getGameById`,
+> lines 99-110, lets anonymous visitors read public games from whitelisted owners).
+
 ## The Three-Layer Architecture
 
 This is the **most important pattern** in the entire backend. Understanding this will help you understand professional codebases.
@@ -45,7 +83,7 @@ CLIENT
 └─────────────────────────────────────────┘
   │
   ↓
-DATABASE (PostgreSQL)
+DATABASE (SQLite)
 ```
 
 ## Why Three Layers?

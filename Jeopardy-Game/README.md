@@ -15,7 +15,7 @@ A full-stack Jeopardy game web application with a React frontend and Node.js/Exp
 
 ### Backend
 - Node.js + Express
-- PostgreSQL
+- SQLite (`backend/prisma/schema.prisma:8-11`; the old 7-table Postgres migration is archived in `backend/prisma/migrations_postgres/` and is not used)
 - Prisma ORM
 - Joi validation
 
@@ -58,8 +58,8 @@ jeopardy-game/
 
 1. `cd backend`
 2. `npm install`
-3. Create `.env` from `.env.example` and set:
-   - `DATABASE_URL=postgresql://...`
+3. Create `backend/.env` (this snapshot has no `.env.example` to copy) and set:
+   - `DATABASE_URL="file:./dev.db"` (a `postgresql://` URL is rejected by the SQLite provider in `prisma/schema.prisma`)
    - `ADMIN_KEY=your-admin-key`
 4. Run migrations: `npm run db:migrate`
 5. Seed data: `npm run db:seed`
@@ -106,4 +106,17 @@ Only admin-approved users can publish public games.
 
 ## Docs
 
-See `ARCHITECTURE.md` for system overview, data model, and API contracts.
+See `ARCHITECTURE.md` for system overview, data model, and API contracts. Start learning with
+`TEACHING_INDEX.md`; `LEARNING_GUIDE.md` section 8 lists verified bugs (including an unwrapped response
+envelope in `frontend/src/api/client.js:34`) and the security limits of the `X-User-Id` profile model.
+
+There are no automated tests in this snapshot. `ARCHITECTURE.md` (Testing) notes one untested gap in
+the `GameSetupPage` player handlers.
+
+## About this snapshot
+
+This repository is a snapshot of [elirc/jep-vs-code](https://github.com/elirc/jep-vs-code), taken before
+that repo added its `astraupskill/` course, a `tests/runtime-player-state.test.mjs` suite, a
+`.env.example` files (here and in `jeopardy-rebuild/backend/`), and a functional-update fix in `GameSetupPage.jsx`. Every other file matches.
+The doc refinements from that repo's 2026-10 pass were ported here and re-checked against this code on
+2026-10-06.

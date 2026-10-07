@@ -2,6 +2,23 @@
 
 > **Your Learning Journey**: This guide will help you understand not just *what* the code does, but *why* it was built this way and *how* you can build similar projects yourself.
 
+> **Accuracy note (verified against the code on 2026-10-06).** Parts of this guide were written for an
+> earlier version of the app that had password/Google login and ran on PostgreSQL. The code in this
+> repository does neither:
+> - **Database:** `backend/prisma/schema.prisma:8-11` uses `provider = "sqlite"`, and the only applied
+>   migration is `prisma/migrations/20260127214805_sqlite_init` (all 12 tables). The older
+>   `prisma/migrations_postgres/` folder creates only 7 tables (no users, shares, friends) and is an
+>   archive, not a working path. This snapshot has no `backend/.env.example`; create `backend/.env`
+>   with `DATABASE_URL="file:./dev.db"` (a `postgresql://` URL is rejected for a SQLite datasource).
+> - **Identity:** there is no login. `frontend/src/main.jsx:12` mounts `UserProvider` (username-only
+>   profiles), `frontend/src/api/client.js:19-22` sends the stored id as `X-User-Id`, and
+>   `backend/src/middleware/requireUser.js:3-27` trusts that header. `AuthContext.jsx`, `authApi.js`,
+>   `components/auth/ProtectedRoute.jsx`, and `pages/auth/*` are leftover files: nothing mounts or routes
+>   them, and the backend has no `/api/auth` routes (`backend/src/app.js:60-67`).
+>
+> Sections below are corrected where they named those files. Section 8 lists verified bugs and
+> design weaknesses worth studying.
+
 ---
 
 ## Table of Contents
@@ -12,6 +29,7 @@
 5. [Folder Structure & File Relationships](#5-folder-structure--file-relationships)
 6. [Build Order & Learning Roadmap](#6-build-order--learning-roadmap)
 7. [Key Concepts You'll Learn](#7-key-concepts-youll-learn)
+8. [Verified Weaknesses and Practice](#8-verified-weaknesses-and-practice)
 
 ---
 
@@ -45,7 +63,7 @@ This Jeopardy game uses a **client-server architecture**, which is like a restau
 
 ┌──────────────────┐              ┌──────────────────┐       ┌──────────────┐
 │                  │              │                  │       │              │
-│  React App       │◄────────────►│  Express API     │◄─────►│  PostgreSQL  │
+│  React App       │◄────────────►│  Express API     │◄─────►│  SQLite      │
 │  (in Browser)    │   HTTP/JSON  │  (Node.js)       │ SQL   │  Database    │
 │                  │              │                  │       │              │
 │  - Game Board    │              │  - Routes        │       │  - Games     │
@@ -124,12 +142,15 @@ Let's break down each major part of the system:
 
 ##### **Pages** (`frontend/src/pages/`)
 Full screens that users navigate to. Like different rooms in a building.
-- `GameBoardPage.jsx` - The main game board (most important page)
-- `GameManagementPage.jsx` - List of all games you can play
-- `GameEditorPage.jsx` - Create or edit games
-- `DashboardPage.jsx` - Home page after login
-- `LoginPage.jsx`, `RegisterPage.jsx` - User authentication
-- `FriendsPage.jsx` - Social features
+- `GameBoardPage.jsx` - The main game board (most important page), route `play/:sessionId`
+- `GameSetupPage.jsx` - Add players and create the session, route `setup/:gameId`
+- `GameEditorPage.jsx` - Create or edit games, plus sharing (`games/new`, `games/:gameId/edit`)
+- `MyGamesPage.jsx`, `SharedGamesPage.jsx`, `PublicGamesPage.jsx` - Game lists
+- `DashboardPage.jsx` - Home page once a profile exists
+- `FriendsPage.jsx`, `ProfilePage.jsx`, `AdminPage.jsx` - Social, profile, and whitelist admin
+
+The route table is `frontend/src/App.jsx:19-81`. `GameManagementPage.jsx` and `pages/auth/*` exist on
+disk but no route renders them.
 
 ##### **Components** (`frontend/src/components/`)
 Reusable pieces that pages are built from. Like LEGO blocks.
@@ -138,7 +159,7 @@ Reusable pieces that pages are built from. Like LEGO blocks.
 components/
 ├── game/              ← Game-specific pieces
 │   ├── GameBoard.jsx       - The 6x5 grid of questions
-│   ├── GameCard.jsx        - Individual clue card
+│   ├── GameCard.jsx        - A game's summary card in the game lists
 │   ├── QuestionModal.jsx   - Pop-up showing question
 │   ├── ScorePanel.jsx      - Player scores display
 │   └── HostControlPanel.jsx - Host controls
@@ -150,22 +171,26 @@ components/
 ├── common/            ← Shared utilities
 │   └── LoadingSpinner.jsx  - Loading indicator
 │
-└── auth/              ← Authentication
-    └── ProtectedRoute.jsx  - Blocks unauthorized access
+└── user/              ← Profile guard
+    └── RequireUser.jsx     - Sends visitors without a profile away from protected pages
 ```
+
+(`components/auth/ProtectedRoute.jsx` is an unused leftover from the login-based version.)
 
 ##### **Context** (`frontend/src/context/`)
 Shared state that many components need. Like a bulletin board everyone can read.
-- `AuthContext.jsx` - Who is logged in? What's their info?
+- `UserContext.jsx` - Which local profile is active? Reads/writes `userId` in localStorage.
 - `GameContext.jsx` - Current game data, session data, scores
+- `AuthContext.jsx` - Unused leftover (token-based login); `main.jsx` never mounts it.
 
 ##### **API Layer** (`frontend/src/api/`)
 Functions that talk to the backend. Like a phone to call the kitchen.
 - `client.js` - Base configuration (like saving the phone number)
 - `gameApi.js` - Game-related calls (create, edit, delete games)
 - `sessionApi.js` - Active gameplay calls (start game, answer question)
-- `authApi.js` - Login, register, logout
 - `friendApi.js`, `shareApi.js`, `userApi.js` - Social features
+- `adminApi.js` - Whitelist admin calls (sent with `X-Admin-Key`)
+- `authApi.js` - Unused leftover: it calls `/auth/*` endpoints the backend does not have
 
 ---
 
@@ -186,18 +211,23 @@ Functions that talk to the backend. Like a phone to call the kitchen.
 Define URL paths and which controller handles them. Like a menu mapping items to recipes.
 
 ```javascript
-// Example: When someone goes to /api/games, what happens?
-GET    /api/games     → gameController.getAllGames()
-POST   /api/games     → gameController.createGame()
-GET    /api/games/:id → gameController.getGameById()
+// Real lines from backend/src/routes/gameRoutes.js:14-26
+router.get('/', requireUser, gameController.getMyGames);
+router.get('/public', gameController.getPublicGames);
+router.get('/:id', optionalUser, gameController.getGameById);
+router.post('/', requireUser, validate(gameSchema), gameController.createGame);
 ```
 
-Files:
-- `gameRoutes.js` - Game CRUD operations
-- `sessionRoutes.js` - Active gameplay endpoints
-- `categoryRoutes.js` - Category operations
-- `questionRoutes.js` - Question operations
+Notice the middleware chain: `requireUser` (401 without a valid `X-User-Id`), then optional `validate`,
+then the controller.
+
+Files (8 routers, mounted in `backend/src/app.js:60-67`):
+- `gameRoutes.js` - Game CRUD, categories, sharing
+- `sessionRoutes.js` - Active gameplay endpoints (no `requireUser` on any of them)
+- `categoryRoutes.js`, `questionRoutes.js` - Board content edits
 - `playerRoutes.js` - Player management
+- `userRoutes.js`, `friendRoutes.js` - Profiles and friends
+- `adminRoutes.js` - Public-publishing whitelist (guarded by `requireAdmin`)
 
 ##### **Controllers** (`backend/src/controllers/`)
 Handle HTTP requests and responses. Like a waiter taking orders and bringing food.
@@ -219,17 +249,21 @@ Business logic and database operations. Like chefs cooking the actual food.
 
 Services:
 1. Talk to the database (via Prisma)
-2. Apply business rules (e.g., "can't have negative scores below -1000")
+2. Apply business rules (e.g., "only the owner may share a game": `assertIsOwner` in
+   `gameService.js:308-325`; "a question can be resolved once per session": `sessionService.js:189-191`)
 3. Return data to the controller
 
 Files:
-- `gameService.js` - Game CRUD + logic
-- `sessionService.js` - Session management, complex game rules
+- `gameService.js` - Game CRUD, permissions (`buildGamePermissions`, `assertCanEditGame`)
+- `sessionService.js` - Session management, scoring, answered-question tracking
 - `categoryService.js`, `questionService.js`, `playerService.js`
+- `userService.js`, `friendService.js` - Profiles, friend requests, friendship checks
 
 ##### **Middleware** (`backend/src/middleware/`)
 Functions that run before controllers. Like quality checks before serving food.
 
+- `requireUser.js` - `requireUser` (401 unless `X-User-Id` names a real user) and `optionalUser`
+- `requireAdmin.js` - Compares `X-Admin-Key` with `ADMIN_KEY`
 - `validate.js` - Check if incoming data is valid
 - `errorHandler.js` - Catch errors and format responses
 - `notFoundHandler.js` - Handle requests to non-existent routes
@@ -240,13 +274,17 @@ Functions that run before controllers. Like quality checks before serving food.
 
 ---
 
-### 3.3 Database (PostgreSQL + Prisma)
+### 3.3 Database (SQLite + Prisma)
 
 **What it is**: Permanent storage for all game data
 
 **Built with**:
-- PostgreSQL (database engine)
+- SQLite (a single database file; `schema.prisma:8-11`)
 - Prisma (ORM - Object Relational Mapping tool)
+
+The diagram below shows the gameplay core only. The schema has 12 models; the other five are `User`,
+`GameShare`, `FriendRequest`, `Friendship`, and `SessionQuestion` (which records each question a
+session has answered or skipped, `schema.prisma:206-217`).
 
 **Think of it like**: A filing cabinet with organized drawers and folders
 
@@ -310,49 +348,40 @@ Let's trace what happens when a user clicks on a question in the game board:
    ═══════════════════════════════════
    User clicks "$400" card in "History" category
 
-   📍 File: GameBoard.jsx
+   📍 File: GameBoard.jsx:40-44
    ↓
-   <GameCard onClick={() => handleQuestionClick(question)}>
+   the cell's onClick calls the onQuestionSelect prop from the page
 
 2. REACT EVENT HANDLER
    ═══════════════════
-   📍 File: GameBoardPage.jsx
+   📍 File: GameBoardPage.jsx:49-51
 
-   handleQuestionClick(question) {
-     // Open modal to show the question
-     setSelectedQuestion(question)
-     setShowModal(true)
-   }
+   const handleQuestionSelect = (question) => {
+     actions.selectQuestion(question);   // GameContext reducer action
+   };
    ↓
 
 3. MODAL DISPLAYS
    ═══════════════
    📍 File: QuestionModal.jsx
 
-   Shows:
-   - The clue text
-   - Input for answer
-   - Buttons for each player
+   Shows the clue; the HOST reads the players' spoken answers and
+   clicks "correct" or "incorrect" for a player. Nobody types an answer.
    ↓
 
-4. USER SUBMITS ANSWER
-   ═══════════════════
-   User types "What is World War 2?" and clicks "Submit"
-
-   📍 File: QuestionModal.jsx
-   ↓
-   handleSubmit() called
+4. HOST JUDGES THE ANSWER
+   ══════════════════════
+   📍 File: GameBoardPage.jsx:62-78 (handleCorrectAnswer)
    ↓
 
 5. API CALL TO BACKEND
    ═══════════════════
-   📍 File: frontend/src/api/sessionApi.js
+   📍 File: GameBoardPage.jsx:67-71 via frontend/src/api/sessionApi.js:26-27
 
-   axios.post(`/api/sessions/${sessionId}/answer`, {
-     questionId: 42,
-     playerId: 7,
-     response: "What is World War 2?",
-     isCorrect: true
+   sessionApi.submitAnswer(sessionId, {
+     playerId,
+     questionId: question.id,
+     isCorrect: true      // decided by the host, trusted by the server
    })
 
    ↓ HTTP Request crosses the network ↓
@@ -396,50 +425,51 @@ Let's trace what happens when a user clicks on a question in the game board:
    ═══════════════════════════════
    📍 File: backend/src/services/sessionService.js
 
-   - Look up the question to get point value
-   - Calculate points (positive if correct, negative if wrong)
-   - Update player's score in database
-   - Mark question as answered
-   - Create AnswerAttempt record
+   📍 submitAnswer, sessionService.js:153-240
+   - Reject unless the session exists and is WAITING or IN_PROGRESS
+     (assertSessionActive, lines 22-29); flip WAITING → IN_PROGRESS
+   - Read question, player, and any SessionQuestion row (lines 167-183)
+   - Reject if the question is not in this session's game, the player
+     is not active here, or the question was already resolved (185-191)
+   - Points = +pointValue if correct, -pointValue if wrong (193)
+   - Mark the question ANSWERED only when correct (215-232)
    ↓
 
 10. DATABASE OPERATIONS
     ═══════════════════
-    📍 Prisma talks to PostgreSQL
+    📍 prisma.$transaction(operations), sessionService.js:234
 
-    BEGIN TRANSACTION
-      UPDATE players SET score = score + 400 WHERE id = 7
-      INSERT INTO answer_attempts (playerId, questionId, isCorrect, pointsAwarded)
-      VALUES (7, 42, true, 400)
-    COMMIT TRANSACTION
+    One transaction runs, in order:
+      answerAttempt.create   (the attempt record)
+      player.update          (score: { increment: pointsAwarded })
+      sessionQuestion.upsert (only when isCorrect)
     ↓
 
 11. RESPONSE BACK TO FRONTEND
     ══════════════════════════
-    Backend sends JSON:
+    sessionController.js:117 sends:
     {
       success: true,
-      player: { id: 7, name: "Alice", score: 1200 },
-      question: { id: 42, answered: true }
+      data: { answerAttempt, player, pointsAwarded }
     }
 
     ↓ HTTP Response crosses network ↓
 
 12. FRONTEND UPDATES STATE
     ═══════════════════════
-    📍 File: GameBoardPage.jsx
+    📍 File: GameBoardPage.jsx:73-74
 
-    - Update player score in state
-    - Mark question as answered
-    - Close modal
-    - Re-render components
+    - actions.updateScore(playerId, question.pointValue)
+      (the page recomputes the score locally; it ignores the
+       server's returned player)
+    - handleCloseQuestion() marks the question answered and closes the modal
     ↓
 
 13. UI RE-RENDERS
     ═════════════
     React automatically updates:
     - ScorePanel shows new score: 1200
-    - GameCard grays out answered question
+    - GameBoard grays out the answered cell
     - Modal closes
 
     ✓ User sees updated score immediately!
@@ -470,7 +500,9 @@ jeopardy-game/
 │
 ├── backend/                          ← Server-side code (Node.js)
 │   ├── prisma/
-│   │   ├── schema.prisma            ← Database blueprint (defines tables)
+│   │   ├── schema.prisma            ← Database blueprint (12 models, SQLite)
+│   │   ├── migrations/              ← The live SQLite migration
+│   │   ├── migrations_postgres/     ← Archived 7-table Postgres migration (not used)
 │   │   └── seed.js                  ← Sample data for testing
 │   │
 │   ├── src/
@@ -482,25 +514,23 @@ jeopardy-game/
 │   │   ├── routes/                  ← URL mappings (like a phone directory)
 │   │   │   ├── gameRoutes.js        ← /api/games/* routes
 │   │   │   ├── sessionRoutes.js     ← /api/sessions/* routes
-│   │   │   ├── categoryRoutes.js
-│   │   │   ├── questionRoutes.js
-│   │   │   └── playerRoutes.js
+│   │   │   ├── categoryRoutes.js, questionRoutes.js, playerRoutes.js
+│   │   │   └── userRoutes.js, friendRoutes.js, adminRoutes.js
 │   │   │
 │   │   ├── controllers/             ← Request handlers (like waiters)
 │   │   │   ├── gameController.js    ← Handles game-related requests
 │   │   │   ├── sessionController.js ← Handles session-related requests
-│   │   │   ├── categoryController.js
-│   │   │   ├── questionController.js
-│   │   │   └── playerController.js
+│   │   │   └── one controller per remaining router (8 in total)
 │   │   │
 │   │   ├── services/                ← Business logic (like chefs)
-│   │   │   ├── gameService.js       ← Game operations + database
+│   │   │   ├── gameService.js       ← Game operations + permission checks
 │   │   │   ├── sessionService.js    ← Complex game logic
-│   │   │   ├── categoryService.js
-│   │   │   ├── questionService.js
-│   │   │   └── playerService.js
+│   │   │   └── category/question/player/user/friendService.js
+│   │   │                              (no adminService: adminController uses userService)
 │   │   │
 │   │   ├── middleware/              ← Pre-processing functions
+│   │   │   ├── requireUser.js       ← Resolves X-User-Id into req.user
+│   │   │   ├── requireAdmin.js      ← Checks X-Admin-Key
 │   │   │   ├── validate.js          ← Validates request data
 │   │   │   ├── errorHandler.js      ← Catches and formats errors
 │   │   │   └── notFoundHandler.js   ← Handles 404s
@@ -516,13 +546,14 @@ jeopardy-game/
     │   ├── main.jsx                 ← 🚀 ENTRY POINT - React starts here
     │   ├── App.jsx                  ← Root component (routing setup)
     │   │
-    │   ├── pages/                   ← Full page components
+    │   ├── pages/                   ← Full page components (12 routed in App.jsx)
     │   │   ├── GameBoardPage.jsx    ← 🎮 Main game interface
-    │   │   ├── GameManagementPage.jsx ← List/manage games
+    │   │   ├── GameSetupPage.jsx    ← Add players, create session
     │   │   ├── GameEditorPage.jsx   ← Create/edit games
     │   │   ├── DashboardPage.jsx    ← Home page
     │   │   ├── FriendsPage.jsx      ← Social features
-    │   │   └── auth/
+    │   │   ├── GameManagementPage.jsx ← Unrouted leftover
+    │   │   └── auth/                ← Unrouted leftovers from the login version
     │   │       ├── LoginPage.jsx
     │   │       ├── RegisterPage.jsx
     │   │       └── ForgotPasswordPage.jsx
@@ -530,10 +561,10 @@ jeopardy-game/
     │   ├── components/              ← Reusable pieces
     │   │   ├── game/
     │   │   │   ├── GameBoard.jsx    ← The 6x5 grid
-    │   │   │   ├── GameCard.jsx     ← Individual clue card
+    │   │   │   ├── GameCard.jsx     ← Game summary card (list pages)
     │   │   │   ├── QuestionModal.jsx ← Pop-up for questions
     │   │   │   ├── ScorePanel.jsx   ← Score display
-    │   │   │   ├── PlayerSetup.jsx  ← Add players form
+    │   │   │   ├── PlayerSetup.jsx  ← Unused (GameSetupPage has its own form)
     │   │   │   └── HostControlPanel.jsx ← Game controls
     │   │   │
     │   │   ├── layout/
@@ -543,19 +574,23 @@ jeopardy-game/
     │   │   ├── common/
     │   │   │   └── LoadingSpinner.jsx
     │   │   │
+    │   │   ├── user/
+    │   │   │   └── RequireUser.jsx  ← Profile guard (redirects to /profile)
     │   │   └── auth/
-    │   │       └── ProtectedRoute.jsx ← Auth guard
+    │   │       └── ProtectedRoute.jsx ← Unused leftover
     │   │
     │   ├── context/                 ← Shared state (React Context)
-    │   │   ├── AuthContext.jsx      ← User login state
-    │   │   └── GameContext.jsx      ← Game data state
+    │   │   ├── UserContext.jsx      ← Active local profile
+    │   │   ├── GameContext.jsx      ← Game data state
+    │   │   └── AuthContext.jsx      ← Unused leftover (never mounted)
     │   │
     │   ├── api/                     ← Backend communication
     │   │   ├── client.js            ← Axios config (base URL, headers)
     │   │   ├── index.js             ← Exports all APIs
     │   │   ├── gameApi.js           ← Game endpoints
     │   │   ├── sessionApi.js        ← Session endpoints
-    │   │   ├── authApi.js           ← Auth endpoints
+    │   │   ├── authApi.js           ← Unused leftover (backend has no /auth)
+    │   │   ├── adminApi.js
     │   │   ├── friendApi.js
     │   │   ├── shareApi.js
     │   │   └── userApi.js
@@ -597,50 +632,40 @@ FRONTEND FLOW
 ═════════════
 
 main.jsx  ──renders──>  App.jsx  ──provides routing──>  pages/GameBoardPage.jsx
-                                                              │
-                                                              │ uses
-                                                              ↓
-                                                         components/game/GameBoard.jsx
-                                                              │
-                                                              │ uses
-                                                              ↓
-                                                         api/sessionApi.js
-                                                              │
-                                                              │ calls
-                                                              ↓
-                                                         BACKEND API
+                                                         │                │
+                                                 renders │                │ calls
+                                                         ↓                ↓
+                                     components/game/GameBoard.jsx   api/sessionApi.js
+                                     (props only, no API calls)           │
+                                                                          ↓
+                                                                     BACKEND API
 ```
+
+Only pages and contexts import from `api/`; no file under `components/` does (check:
+`grep -rln "from '../../api" frontend/src/components` prints nothing).
 
 ### Import Relationships
 
 Understanding **who imports who** is crucial:
 
 ```javascript
-// Example: How GameBoardPage.jsx connects to everything
+// The real imports, GameBoardPage.jsx:1-10
 
-// 1. Import React hooks
-import { useState, useEffect } from 'react'
-
-// 2. Import routing
-import { useParams, useNavigate } from 'react-router-dom'
-
-// 3. Import context (shared state)
-import { useGame } from '../context/GameContext'
-
-// 4. Import API functions
-import { getSession, submitAnswer } from '../api/sessionApi'
-
-// 5. Import child components
-import GameBoard from '../components/game/GameBoard'
-import ScorePanel from '../components/game/ScorePanel'
-import QuestionModal from '../components/game/QuestionModal'
-
-// Now this page can use all of these!
+import { useState, useEffect } from 'react';
+import { useParams, useNavigate, Link } from 'react-router-dom';
+import { sessionApi } from '../api';                 // barrel file api/index.js
+import { useGame } from '../context/GameContext';
+import GameBoard from '../components/game/GameBoard';
+import ScorePanel from '../components/game/ScorePanel';
+import QuestionModal from '../components/game/QuestionModal';
+import HostControlPanel from '../components/game/HostControlPanel';
+import LoadingSpinner from '../components/common/LoadingSpinner';
+import './GameBoardPage.css';
 ```
 
 **Key insight**: Files import from "lower" layers, never the other way around:
 - Pages import components ✓
-- Components import API functions ✓
+- Pages and contexts import API objects ✓ (components here stay presentational)
 - API functions import client config ✓
 - But components never import pages ✗
 
@@ -784,8 +809,8 @@ Build in this order (each follows the same pattern as games):
 
 #### Step 3.3: Context (State Management)
 **Files to build**:
-1. `frontend/src/context/AuthContext.jsx` - User state
-2. `frontend/src/context/GameContext.jsx` - Game state
+1. `frontend/src/context/UserContext.jsx` - Active profile (`useUser`, line 77)
+2. `frontend/src/context/GameContext.jsx` - Game state (`useGame`, line 193)
 
 **Why before pages?**
 - Pages will need to read/update this shared state
@@ -794,7 +819,7 @@ Build in this order (each follows the same pattern as games):
 **What you learn**:
 - React Context API
 - Global state management
-- Custom hooks (useAuth, useGame)
+- Custom hooks (useUser, useGame)
 
 ---
 
@@ -802,7 +827,7 @@ Build in this order (each follows the same pattern as games):
 
 #### Step 4.1: Game Management Pages
 **Files to build in order**:
-1. `frontend/src/pages/GameManagementPage.jsx` - List games
+1. `frontend/src/pages/MyGamesPage.jsx` - List your games (uses `GameCard`)
 2. `frontend/src/pages/GameEditorPage.jsx` - Create/edit games
 
 **Why these first?**
@@ -820,15 +845,15 @@ Build in this order (each follows the same pattern as games):
 
 #### Step 4.2: Game Board Components
 **Files to build in order**:
-1. `frontend/src/components/game/GameCard.jsx` - Individual card
-2. `frontend/src/components/game/GameBoard.jsx` - Grid of cards
-3. `frontend/src/components/game/ScorePanel.jsx` - Scores display
-4. `frontend/src/components/game/PlayerSetup.jsx` - Add players
-5. `frontend/src/components/game/QuestionModal.jsx` - Question popup
-6. `frontend/src/components/game/HostControlPanel.jsx` - Controls
+1. `frontend/src/components/game/GameBoard.jsx` - Category columns of clickable value cells
+2. `frontend/src/components/game/ScorePanel.jsx` - Scores display
+3. `frontend/src/components/game/QuestionModal.jsx` - Clue popup with host judging buttons
+4. `frontend/src/components/game/HostControlPanel.jsx` - Controls
+
+(`GameCard.jsx` belongs to the game-list pages in Step 4.1; `PlayerSetup.jsx` is not imported anywhere.)
 
 **Why this order?**
-- Small to large (card → board)
+- Small to large (board → modal → controls)
 - Each builds on the previous
 
 **What you learn**:
@@ -857,9 +882,8 @@ Build in this order (each follows the same pattern as games):
 
 ### Phase 5: Polish (Week 10+)
 
-#### Authentication, Social Features, Styling
-- Auth pages (Login, Register)
-- Protected routes
+#### Profiles, Social Features, Styling
+- Profile page and the `RequireUser` guard (no passwords in this version)
 - Friends system
 - Sharing features
 - CSS polish
@@ -884,7 +908,7 @@ Build in this order (each follows the same pattern as games):
 - ⏸️ Advanced Prisma features
 - ⏸️ Complex validation patterns
 - ⏸️ Performance optimization
-- ⏸️ Authentication internals
+- ⏸️ Real authentication (this app has none; see section 8)
 
 ---
 
@@ -946,8 +970,8 @@ const updatedGame = { ...game, title: 'New Title' }
 #### 1. **Components**
 ```javascript
 // A component is just a function that returns JSX
-function GameCard({ question, onClick }) {
-  return <div onClick={onClick}>{question.clue}</div>
+function ClueCell({ question, onClick }) {
+  return <div onClick={onClick}>{question.pointValue}</div>
 }
 ```
 **Why it matters**: Everything in React is components
@@ -957,10 +981,10 @@ function GameCard({ question, onClick }) {
 #### 2. **Props**
 ```javascript
 // Parent passes data down to child
-<GameCard question={myQuestion} onClick={handleClick} />
+<ClueCell question={myQuestion} onClick={handleClick} />
 
 // Child receives it as props
-function GameCard({ question, onClick }) {
+function ClueCell({ question, onClick }) {
   // Can use question and onClick here
 }
 ```
@@ -1076,7 +1100,41 @@ Client (Frontend)  ←──HTTP──→  Server (Backend)  ←──SQL──�
 
 ---
 
-## Next Steps
+## 8. Verified Weaknesses and Practice
+
+Each item below was checked against the code on 2026-10-06. They are good material for a code
+review discussion because each has a concrete fix and a clear trade-off.
+
+| # | Finding | Evidence | Why it matters |
+|---|---------|----------|----------------|
+| 1 | The API client never unwraps the `{ success, data }` envelope | `frontend/src/api/client.js:34` returns `response` unchanged; controllers send `{ success: true, data }` (e.g. `userController.js:11`); pages then read `response.data` (e.g. `context/UserContext.jsx:34-35` stores `response.data.id`, which is `undefined`) | Every page receives the envelope, not the payload. The related copy of this app in elirc/curse unwraps with `(response) => response.data`. |
+| 2 | Identity is a client-chosen header | `requireUser.js:3-27` trusts `X-User-Id`; user ids are autoincrement integers (`schema.prisma`, `User.id`) | Anyone can act as user 1, 2, 3... with `curl -H "X-User-Id: 1"`. Fine for a party game on a LAN; not acceptable once games are private. |
+| 3 | Gameplay routes have no identity check | `sessionRoutes.js` and `playerRoutes.js` never use `requireUser` | Anyone who can reach the API can change scores in any session (`PUT /api/sessions/:id/score`). |
+| 4 | Private game content leaks through side doors | `getGameById` enforces `canView` (`gameService.js:99-110`), but `GET /api/questions/:id` (`questionRoutes.js:12`, `questionService.js:11-18`) and `POST /api/sessions` (`sessionService.js:43-75`, which returns every question with its answer) only check that the row exists | Authorization must be enforced on every path to the data, not only on the main read. |
+| 5 | Shared editors can soft-delete | `deleteGame` requires the owner (`gameService.js:188-195`), but `updateGame` accepts `isActive` from any editor (`gameService.js:159-185`, note line 162) | Two routes reach the same state change with different rules. |
+| 6 | A correct answer can be awarded twice | `submitAnswer` checks for an existing `SessionQuestion` (`sessionService.js:167-191`) and later writes it with `upsert` (`sessionService.js:217`) in a second transaction (`:234`) | Two concurrent "correct" requests both pass the check; `upsert` updates instead of failing, so both players get the points. A plain `create` would let the `@@unique([sessionId, questionId])` constraint reject the second one. |
+| 7 | The admin key lives in localStorage and is compared with `!==` | `pages/AdminPage.jsx:19`, `api/client.js:23-26`, `requireAdmin.js:12` | Any XSS can read it; `crypto.timingSafeEqual` is the usual comparison for secrets. |
+| 8 | The app cannot be imported by a test without starting a server | `app.js:83-86` calls `app.listen` at module load, then `module.exports = app` (`:88`) | Supertest (already in `devDependencies`) works best with an exported app and a separate `server.js` that listens. |
+
+### Practice (no install needed for the checks)
+
+**1. Prove finding 1 from source.** Goal: show that the envelope reaches the pages.
+**Check:** `grep -n "(response) =>" frontend/src/api/client.js` prints `34:    (response) => response,`, and
+`grep -n "data: user" backend/src/controllers/userController.js` prints line 11. Then explain in one
+sentence what `localStorage.getItem('userId')` contains after `createProfile` runs.
+
+**2. Map every route to its guard.** Goal: build a table of all routes with their middleware.
+**Check:** `grep -c "router\.\(get\|post\|put\|delete\)" backend/src/routes/*Routes.js` gives
+admin 1, category 3, friend 6, game 11, player 3, question 3, session 10, user 3: 40 routes. Router-level
+`router.use(requireUser)` / `router.use(requireAdmin)` guard all of friend and admin; `optionalUser` is
+not a guard. Your count of routes with no guard should be 19 (game 2, question 1, player 3, session 10,
+user 3).
+
+**3. Design the fix for finding 6.** Goal: write the change you would make to `submitAnswer` so that the
+second concurrent correct answer is rejected. Hint: replace the `upsert` with `create`; the existing
+`errorHandler.js:12-16` already turns Prisma error `P2002` into a 409.
+**Check:** your design must keep wrong answers repeatable (several players can be wrong on one clue),
+so the `SessionQuestion` row is still written only when `isCorrect` is true.
 
 This guide gives you the big picture. Now we'll go through **every single file** and add detailed comments explaining:
 - What each line does

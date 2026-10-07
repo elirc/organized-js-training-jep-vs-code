@@ -1,5 +1,11 @@
 # 📚 Teaching Notes: backend/src/config/database.js
 
+> **What changed since these notes were written (verified 2026-10-06).** The code of
+> `backend/src/config/database.js` (20 lines) still matches the walkthrough below. The database behind
+> it does not: `backend/prisma/schema.prisma:8-11` now says `provider = "sqlite"`, so the PostgreSQL
+> connection-string and pool sections are corrected below. Also read the corrected shutdown flow: the
+> `beforeExit` hook does not run when you press Ctrl+C.
+
 ## What This File Does
 Creates and configures the **Prisma Client** - your gateway to the database. Think of it as creating a "database phone" that the rest of your app uses to call the database.
 
@@ -257,16 +263,28 @@ process.on('beforeExit', async () => {
  * - prisma.$transaction() - Run multiple queries atomically
  * - prisma.$executeRaw() - Run raw SQL queries
  *
- * FLOW WHEN APP SHUTS DOWN:
+ * WHEN DOES 'beforeExit' ACTUALLY FIRE? (corrected 2026-10-06)
  *
- * 1. User presses Ctrl+C (or other shutdown signal)
- * 2. Node.js emits 'beforeExit' event
- * 3. Our callback runs
- * 4. Calls prisma.$disconnect()
- * 5. Prisma closes all database connections
- * 6. Waits for it to complete (await)
- * 7. App can now exit cleanly
- * 8. No orphaned database connections
+ * Node emits 'beforeExit' only when the event loop runs out of work on
+ * its own. It is NOT emitted for Ctrl+C (SIGINT kills the process by
+ * default), for process.exit(), or for an uncaught exception.
+ *
+ * In this app, app.listen() in app.js:83 keeps the event loop busy
+ * forever, so for the running API server this hook effectively never
+ * runs. It does run for short scripts that require this module and
+ * then finish naturally.
+ *
+ * For a server, the usual pattern is to handle signals explicitly:
+ *
+ *   process.on('SIGINT', async () => {
+ *     await prisma.$disconnect();
+ *     process.exit(0);
+ *   });
+ *
+ * Check it yourself without installing anything:
+ *   node -e "process.on('beforeExit',()=>console.log('beforeExit'));setInterval(()=>{},1000)"
+ * then press Ctrl+C: nothing is printed. Remove the setInterval and
+ * run it again: 'beforeExit' is printed.
  */
 
 // ═══════════════════════════════════════════════════════════════
@@ -345,7 +363,14 @@ module.exports = prisma;
 
 ---
 
-## How Prisma Connects to PostgreSQL
+## How Prisma Connects to the Database
+
+This app uses SQLite (`schema.prisma:8-11`), so the real `.env` line is
+`DATABASE_URL="file:./dev.db"`: a path to a file next to the schema, with no host, port, user, or
+password. This snapshot has no `backend/.env.example`, so you write that line yourself. A PostgreSQL
+URL from an earlier version would be rejected, because the URL must start with `file:` for the `sqlite`
+provider. The diagram below shows the
+PostgreSQL form because it is the one you will meet in most jobs.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -373,7 +398,8 @@ module.exports = prisma;
 
 4. PRISMA CREATES CONNECTION POOL:
    - Not just one connection, but a POOL of connections
-   - Default: 10 connections ready to use
+   - Default size per Prisma docs: num_physical_cpus * 2 + 1,
+     overridable with ?connection_limit= in the URL
    - Like having multiple phone lines instead of one
 
 5. YOUR CODE USES THE CONNECTION:
@@ -556,7 +582,7 @@ const prisma = require('./config/database')  // Same instance!
 
 1. **One Instance Rule**: Create ONE PrismaClient instance for your entire app
 
-2. **Always Disconnect**: Use process.on('beforeExit') to clean up connections
+2. **Always Disconnect**: Disconnect on shutdown. For a long-running server that means a `SIGINT`/`SIGTERM` handler; `beforeExit` alone does not fire while `app.listen` keeps the process alive
 
 3. **Environment-Aware Logging**: Verbose in dev, quiet in production
 

@@ -25,7 +25,7 @@ require('dotenv').config();
  * WHY DO WE NEED THIS?
  * - We don't want to put passwords/secrets directly in code
  * - The .env file stores things like:
- *   DATABASE_URL="postgresql://user:pass@localhost:5432/db"
+ *   DATABASE_URL="file:./dev.db"   (SQLite; schema.prisma:8-11)
  *   PORT=3001
  * - This must be FIRST before any other code uses process.env
  *
@@ -363,7 +363,7 @@ app.use('/api/players', playerRoutes);
  * EXAMPLE: gameRoutes
  *
  * Inside gameRoutes.js, you might have:
- *   router.get('/', getAllGames)      ← Becomes /api/games/
+ *   router.get('/', getMyGames)       ← Becomes /api/games/
  *   router.get('/:id', getGameById)   ← Becomes /api/games/:id
  *   router.post('/', createGame)      ← Becomes /api/games/
  *
